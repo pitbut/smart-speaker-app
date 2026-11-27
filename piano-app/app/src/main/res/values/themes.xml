@@ -1,0 +1,11 @@
+<resources>
+    <style name="Theme.FreqPiano" parent="Theme.MaterialComponents.NoActionBar">
+        <item name="colorPrimary">#FFB74D</item>
+        <item name="colorPrimaryVariant">#F57C00</item>
+        <item name="colorOnPrimary">#1E2230</item>
+        <item name="colorSecondary">#4FC3F7</item>
+        <item name="android:windowBackground">#1E2230</item>
+        <item name="android:statusBarColor">#1E2230</item>
+        <item name="android:navigationBarColor">#1E2230</item>
+    </style>
+</resources>

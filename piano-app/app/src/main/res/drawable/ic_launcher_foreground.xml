@@ -1,0 +1,18 @@
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="108dp"
+    android:height="108dp"
+    android:viewportWidth="108"
+    android:viewportHeight="108">
+    <!-- white keys -->
+    <path android:fillColor="#FFFFFF" android:pathData="M30,40h11v34h-11z" />
+    <path android:fillColor="#FFFFFF" android:pathData="M43,40h11v34h-11z" />
+    <path android:fillColor="#FFFFFF" android:pathData="M56,40h11v34h-11z" />
+    <path android:fillColor="#FFFFFF" android:pathData="M69,40h11v34h-11z" />
+    <!-- black keys -->
+    <path android:fillColor="#1E2230" android:pathData="M38,40h8v20h-8z" />
+    <path android:fillColor="#1E2230" android:pathData="M51,40h8v20h-8z" />
+    <path android:fillColor="#1E2230" android:pathData="M64,40h8v20h-8z" />
+    <!-- sine wave -->
+    <path android:strokeColor="#FFB74D" android:strokeWidth="3" android:fillColor="#00000000"
+        android:pathData="M28,32 C34,22 40,22 46,32 C52,42 58,42 64,32 C70,22 76,22 82,32" />
+</vector>
