@@ -1,6 +1,9 @@
 package com.pit.freqpiano
 
 import android.content.Context
+import android.util.Base64
+import org.json.JSONArray
+import org.json.JSONObject
 import java.io.File
 import java.io.RandomAccessFile
 import java.nio.ByteBuffer
@@ -67,8 +70,11 @@ val PRESETS = listOf(
     Preset("Растянутая октава (2.02)", "f0 * 2.02^(n/12)"),
 )
 
-/** Одна нота в нотной панели. customFreq == null — частота берётся с клавиши. */
-data class NoteEvent(var key: Int, var customFreq: Double?, var durationMs: Int)
+/**
+ * Одна нота в нотной панели. customFreq == null — частота берётся с клавиши.
+ * speed — скорость именно этой ноты (2.0 = вдвое короче), умножается на общую скорость.
+ */
+data class NoteEvent(var key: Int, var customFreq: Double?, var durationMs: Int, var speed: Double = 1.0)
 
 /**
  * Вся настройка клавиатуры: функция, базовая частота, транспонирование,
@@ -96,6 +102,13 @@ class Tuning(private val ctx: Context) {
     var visibleWhite: Int = prefs.getInt("visibleWhite", DEFAULT_VISIBLE)
 
     val sequence: MutableList<NoteEvent> = parseSequence(prefs.getString("seq", "") ?: "")
+
+    /** Общая скорость проигрывания нотной панели (1.0 — как сыграно). */
+    var speed: Double = prefs.getFloat("speed", 1f).toDouble()
+    /** Пауза между нотами при проигрывании, мс (до учёта скорости). */
+    var gapMs: Int = prefs.getInt("gap", 40)
+    /** Имя открытого проекта (пусто — не сохранён). */
+    var projectName: String = prefs.getString("project", "") ?: ""
 
     /** Частоты до ручных правок (функция + микрофон + транспонирование). */
     var computed: DoubleArray = DoubleArray(0); private set
@@ -149,6 +162,14 @@ class Tuning(private val ctx: Context) {
 
     fun eventFreq(e: NoteEvent): Double = e.customFreq ?: freqOf(e.key)
 
+    /** Длительность ноты с учётом её скорости и общей скорости, мс. */
+    fun eventDuration(e: NoteEvent): Double = e.durationMs / (e.speed * speed)
+
+    fun gapDuration(): Double = gapMs / speed
+
+    /** Сколько будет звучать вся панель, мс. */
+    fun totalDurationMs(): Double = sequence.sumOf { eventDuration(it) + gapDuration() }
+
     fun save() {
         prefs.edit()
             .putString("expr", expression)
@@ -161,8 +182,137 @@ class Tuning(private val ctx: Context) {
             .putString("wave", waveform.name)
             .putInt("firstWhite", firstWhite)
             .putInt("visibleWhite", visibleWhite)
-            .putString("seq", sequence.joinToString(";") { "${it.key},${it.customFreq ?: ""},${it.durationMs}" })
+            .putString("seq", sequenceToString())
+            .putFloat("speed", speed.toFloat())
+            .putInt("gap", gapMs)
+            .putString("project", projectName)
             .apply()
+    }
+
+    private fun sequenceToString() = sequence.joinToString(";") { "${it.key},${it.customFreq ?: ""},${it.durationMs},${it.speed}" }
+
+    // ---------- проекты: сохранить / открыть ----------
+
+    private val projectsDir get() = File(ctx.filesDir, "projects").apply { mkdirs() }
+
+    private fun projectFile(name: String) = File(projectsDir, name.replace(Regex("[\\\\/:*?\"<>|]"), "_") + ".json")
+
+    data class ProjectInfo(val name: String, val modified: Long, val notes: Int)
+
+    fun listProjects(): List<ProjectInfo> = (projectsDir.listFiles() ?: emptyArray())
+        .filter { it.name.endsWith(".json") }
+        .mapNotNull { f ->
+            runCatching {
+                val j = JSONObject(f.readText())
+                ProjectInfo(j.optString("name", f.nameWithoutExtension), f.lastModified(), j.optJSONArray("seq")?.length() ?: 0)
+            }.getOrNull()
+        }
+        .sortedByDescending { it.modified }
+
+    fun projectExists(name: String) = projectFile(name).exists()
+
+    /** Сохраняет всё состояние (строй, клавиши, ноты, тембр и запись с микрофона) под именем. */
+    fun saveProject(name: String) {
+        val j = JSONObject()
+        j.put("version", 1)
+        j.put("name", name)
+        j.put("expr", expression)
+        j.put("f0", f0)
+        j.put("keys", keyCount)
+        j.put("transpose", transpose)
+        j.put("anchorKey", anchorKey)
+        j.put("anchorFreq", anchorFreq)
+        j.put("wave", waveform.name)
+        j.put("speed", speed)
+        j.put("gap", gapMs)
+        j.put("firstWhite", firstWhite)
+        j.put("visibleWhite", visibleWhite)
+        val ov = JSONObject()
+        overrides.forEach { (k, v) -> ov.put(k.toString(), v) }
+        j.put("overrides", ov)
+        val seq = JSONArray()
+        sequence.forEach { e ->
+            seq.put(JSONObject().apply {
+                put("key", e.key)
+                e.customFreq?.let { put("freq", it) }
+                put("dur", e.durationMs)
+                put("speed", e.speed)
+            })
+        }
+        j.put("seq", seq)
+        if (sampleFile.exists() && sampleFreq > 0) {
+            j.put("sampleRate", sampleRate)
+            j.put("sampleFreq", sampleFreq)
+            j.put("sample", Base64.encodeToString(sampleFile.readBytes(), Base64.NO_WRAP))
+        }
+        projectFile(name).writeText(j.toString())
+        projectName = name
+        save()
+    }
+
+    /** Открывает проект; возвращает false, если файл повреждён. */
+    fun loadProject(name: String): Boolean {
+        val j = runCatching { JSONObject(projectFile(name).readText()) }.getOrNull() ?: return false
+        expression = j.optString("expr", PRESETS[0].expr)
+        f0 = j.optDouble("f0", DEFAULT_F0)
+        keyCount = j.optInt("keys", DEFAULT_KEYS)
+        transpose = j.optDouble("transpose", 0.0)
+        anchorKey = j.optInt("anchorKey", -1)
+        anchorFreq = j.optDouble("anchorFreq", 0.0)
+        waveform = runCatching { Waveform.valueOf(j.optString("wave", "PIANO")) }.getOrDefault(Waveform.PIANO)
+        speed = j.optDouble("speed", 1.0)
+        gapMs = j.optInt("gap", 40)
+        firstWhite = j.optInt("firstWhite", DEFAULT_FIRST_WHITE)
+        visibleWhite = j.optInt("visibleWhite", DEFAULT_VISIBLE)
+        overrides.clear()
+        j.optJSONObject("overrides")?.let { ov ->
+            ov.keys().forEach { k -> k.toIntOrNull()?.let { overrides[it] = ov.getDouble(k) } }
+        }
+        sequence.clear()
+        j.optJSONArray("seq")?.let { arr ->
+            for (i in 0 until arr.length()) {
+                val e = arr.getJSONObject(i)
+                sequence.add(NoteEvent(
+                    e.getInt("key"),
+                    if (e.has("freq")) e.getDouble("freq") else null,
+                    e.optInt("dur", 300),
+                    e.optDouble("speed", 1.0)
+                ))
+            }
+        }
+        if (j.has("sample")) {
+            sampleFile.writeBytes(Base64.decode(j.getString("sample"), Base64.NO_WRAP))
+            sampleRate = j.optInt("sampleRate", 44100)
+            sampleFreq = j.optDouble("sampleFreq", 0.0)
+            prefs.edit().putInt("sampleRate", sampleRate).putFloat("sampleFreq", sampleFreq.toFloat()).apply()
+        } else {
+            deleteSample()
+        }
+        if (waveform == Waveform.SAMPLE && sampleFreq <= 0) waveform = Waveform.PIANO
+        projectName = name
+        if (recompute() != null) { expression = PRESETS[0].expr; recompute() }
+        save()
+        return true
+    }
+
+    fun deleteProject(name: String) {
+        projectFile(name).delete()
+        if (projectName == name) { projectName = ""; save() }
+    }
+
+    /** Новый пустой проект: всё по умолчанию. */
+    fun newProject() {
+        expression = PRESETS[0].expr
+        f0 = DEFAULT_F0; keyCount = DEFAULT_KEYS; transpose = 0.0
+        anchorKey = -1; anchorFreq = 0.0
+        overrides.clear(); sequence.clear()
+        waveform = Waveform.PIANO
+        speed = 1.0; gapMs = 40
+        firstWhite = DEFAULT_FIRST_WHITE; visibleWhite = DEFAULT_VISIBLE
+        deleteSample()
+        projectName = ""
+        recompute()
+        save()
     }
 
     // ---------- записанный звук (тембр «Запись») ----------
@@ -223,10 +373,11 @@ class Tuning(private val ctx: Context) {
             val list = ArrayList<NoteEvent>()
             s.split(';').forEach { part ->
                 val f = part.split(',')
-                if (f.size == 3) {
+                if (f.size >= 3) {
                     val key = f[0].toIntOrNull() ?: return@forEach
                     val dur = f[2].toIntOrNull() ?: 300
-                    list.add(NoteEvent(key, f[1].toDoubleOrNull(), dur))
+                    val sp = f.getOrNull(3)?.toDoubleOrNull()?.takeIf { it > 0 } ?: 1.0
+                    list.add(NoteEvent(key, f[1].toDoubleOrNull(), dur, sp))
                 }
             }
             return list

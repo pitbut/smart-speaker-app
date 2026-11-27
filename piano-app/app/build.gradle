@@ -36,5 +36,8 @@ dependencies {
     implementation 'androidx.appcompat:appcompat:1.7.0'
     implementation 'com.google.android.material:material:1.12.0'
 
+    // MP3-кодер LAME на чистой Java
+    implementation 'de.sciss:jump3r:1.0.5'
+
     testImplementation 'junit:junit:4.13.2'
 }

@@ -1,6 +1,20 @@
 package com.pit.freqpiano
 
 import android.Manifest
+import android.content.ContentValues
+import android.content.Intent
+import android.media.MediaScannerConnection
+import android.net.Uri
+import android.os.Build
+import android.os.Environment
+import android.provider.MediaStore
+import android.widget.RadioButton
+import android.widget.RadioGroup
+import android.widget.SeekBar
+import java.io.ByteArrayOutputStream
+import java.io.File
+import java.text.SimpleDateFormat
+import java.util.Date
 import android.content.pm.PackageManager
 import android.graphics.Color
 import android.graphics.Typeface
@@ -39,6 +53,7 @@ import kotlin.math.abs
 import kotlin.math.ln
 import kotlin.math.max
 import kotlin.math.roundToInt
+import kotlin.math.roundToLong
 
 class MainActivity : AppCompatActivity(), PianoView.Listener {
 
@@ -56,6 +71,8 @@ class MainActivity : AppCompatActivity(), PianoView.Listener {
     private lateinit var btnTone: MaterialButton
     private lateinit var btnWave: MaterialButton
     private lateinit var btnPlay: MaterialButton
+    private lateinit var btnSpeed: MaterialButton
+    private lateinit var btnProject: MaterialButton
 
     private var recordToPanel = true
     private val pressStart = HashMap<Int, Long>()
@@ -65,6 +82,13 @@ class MainActivity : AppCompatActivity(), PianoView.Listener {
     private var playIndex = -1
 
     private val dp by lazy { resources.displayMetrics.density }
+
+    private var afterStorage: (() -> Unit)? = null
+    private val storagePermission = registerForActivityResult(ActivityResultContracts.RequestPermission()) { ok ->
+        if (ok) afterStorage?.invoke()
+        else toast("Без доступа к памяти файл не сохранить")
+        afterStorage = null
+    }
 
     private var afterPermission: (() -> Unit)? = null
     private val micPermission = registerForActivityResult(ActivityResultContracts.RequestPermission()) { ok ->
@@ -91,6 +115,8 @@ class MainActivity : AppCompatActivity(), PianoView.Listener {
             gravity = Gravity.CENTER_VERTICAL
             setPadding(px(6), px(2), px(6), 0)
         }
+        btnProject = btn("") { showProjectsDialog() }
+        tools.addView(btnProject)
         tools.addView(btn("ƒ(n) Функция") { showFunctionDialog() })
         tools.addView(btn("♭") { shiftTranspose(-1.0) })
         btnTone = btn("") { showTransposeDialog() }
@@ -152,6 +178,9 @@ class MainActivity : AppCompatActivity(), PianoView.Listener {
 
         btnPlay = btn("▶ Играть") { if (playing) stopSequence() else playSequence() }
         panel.addView(btnPlay)
+        btnSpeed = btn("") { showSpeedDialog() }
+        panel.addView(btnSpeed)
+        panel.addView(btn("💾") { showExportDialog() })
         panel.addView(btn("🗑") { confirmClear() })
         root.addView(panel)
 
@@ -162,15 +191,7 @@ class MainActivity : AppCompatActivity(), PianoView.Listener {
 
         setContentView(root)
 
-        engine.waveform = tuning.waveform
-        tuning.loadSample()?.let { engine.setSample(it, tuning.sampleRate, tuning.sampleFreq) }
-        if (tuning.waveform == Waveform.SAMPLE && !engine.hasSample()) tuning.waveform = Waveform.PIANO
-
-        piano.visibleWhite = tuning.visibleWhite
-        refreshKeys()
-        piano.firstWhite = tuning.firstWhite
-        updateToneButton()
-        updateWaveButton()
+        applyStateToUi()
         updateRecButton()
         updateEditButton()
         rebuildChips()
@@ -189,6 +210,21 @@ class MainActivity : AppCompatActivity(), PianoView.Listener {
         tuning.firstWhite = piano.firstWhite
         tuning.visibleWhite = piano.visibleWhite
         tuning.save()
+    }
+
+    /** Переносит всё состояние Tuning на экран и в синтезатор (после запуска, открытия проекта и т.п.). */
+    private fun applyStateToUi() {
+        engine.setSample(null, 44100, 440.0)
+        tuning.loadSample()?.let { engine.setSample(it, tuning.sampleRate, tuning.sampleFreq) }
+        if (tuning.waveform == Waveform.SAMPLE && !engine.hasSample()) tuning.waveform = Waveform.PIANO
+        engine.waveform = tuning.waveform
+        piano.visibleWhite = tuning.visibleWhite
+        refreshKeys()
+        piano.firstWhite = tuning.firstWhite
+        updateToneButton()
+        updateWaveButton()
+        updateSpeedButton()
+        updateProjectButton()
     }
 
     private fun refreshKeys() {
@@ -409,8 +445,9 @@ class MainActivity : AppCompatActivity(), PianoView.Listener {
             "Тембр → пианино, удалить запись",
             "Нотная панель (${tuning.sequence.size} нот)",
             "Масштаб и прокрутка клавиатуры",
+            "Скорость проигрывания (общая ×1 и у всех нот)",
         )
-        val checked = booleanArrayOf(true, true, true, true, true, false, true)
+        val checked = booleanArrayOf(true, true, true, true, true, false, true, true)
         MaterialAlertDialogBuilder(this)
             .setTitle("Вернуть в исходное состояние")
             .setMultiChoiceItems(items, checked) { _, which, on -> checked[which] = on }
@@ -434,6 +471,11 @@ class MainActivity : AppCompatActivity(), PianoView.Listener {
                     updateWaveButton()
                 }
                 if (checked[5]) tuning.sequence.clear()
+                if (checked[7]) {
+                    tuning.speed = 1.0; tuning.gapMs = 40
+                    tuning.sequence.forEach { it.speed = 1.0 }
+                    updateSpeedButton()
+                }
                 tuning.recompute()
                 refreshKeys()
                 if (checked[6]) {
@@ -679,7 +721,8 @@ class MainActivity : AppCompatActivity(), PianoView.Listener {
             minimumWidth = px(52)
         }
         chip.addView(TextView(this).apply {
-            text = Notes.shortHz(f); setTextColor(ACCENT); textSize = 11f; gravity = Gravity.CENTER
+            text = Notes.shortHz(f) + if (abs(ev.speed - 1.0) > 1e-6) " ×${fmtSpeed(ev.speed)}" else ""
+            setTextColor(ACCENT); textSize = 11f; gravity = Gravity.CENTER
         })
         chip.addView(TextView(this).apply {
             text = Notes.name(f); setTextColor(Color.WHITE); textSize = 15f; typeface = Typeface.DEFAULT_BOLD; gravity = Gravity.CENTER
@@ -727,6 +770,13 @@ class MainActivity : AppCompatActivity(), PianoView.Listener {
             setText(ev.durationMs.toString()); inputType = InputType.TYPE_CLASS_NUMBER; setTextColor(Color.WHITE)
         }
         box.addView(durField)
+        box.addView(label("Скорость этой ноты (×2 — вдвое быстрее/короче, ×0.5 — вдвое медленнее):"))
+        val speedRow = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL; gravity = Gravity.CENTER_VERTICAL }
+        val noteSpeedField = numberField(fmtSpeed(ev.speed), "1")
+        speedRow.addView(label("×"))
+        speedRow.addView(noteSpeedField, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
+        for (v in listOf(0.5, 1.0, 1.5, 2.0)) speedRow.addView(btn("×${fmtSpeed(v)}") { noteSpeedField.setText(fmtSpeed(v)) })
+        box.addView(speedRow)
         val actions = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL; gravity = Gravity.CENTER }
         actions.addView(btn("▶ Прослушать") {
             previewTone(parseNum(freqField.text.toString()) ?: tuning.freqOf(key))
@@ -750,6 +800,7 @@ class MainActivity : AppCompatActivity(), PianoView.Listener {
                 val txt = freqField.text.toString().trim()
                 ev.customFreq = if (txt.isEmpty()) null else parseNum(txt)?.takeIf { it > 0 }
                 ev.durationMs = (durField.text.toString().toIntOrNull() ?: ev.durationMs).coerceIn(20, 20000)
+                ev.speed = (parseNum(noteSpeedField.text.toString()) ?: ev.speed).coerceIn(0.1, 10.0)
                 tuning.save(); rebuildChips()
             }
             .setNeutralButton("Удалить") { _, _ ->
@@ -795,8 +846,8 @@ class MainActivity : AppCompatActivity(), PianoView.Listener {
             engine.noteOff(SEQ_TAG)
             if (lit) piano.setLit(ev.key, false)
             highlightChip(i, false)
-            if (playing) handler.postDelayed({ playStep(i + 1) }, GAP_MS)
-        }, ev.durationMs.toLong())
+            if (playing) handler.postDelayed({ playStep(i + 1) }, tuning.gapDuration().roundToLong())
+        }, tuning.eventDuration(ev).roundToLong().coerceAtLeast(10))
     }
 
     private fun stopSequence() {
@@ -812,6 +863,363 @@ class MainActivity : AppCompatActivity(), PianoView.Listener {
         }
         playIndex = -1
         btnPlay.text = "▶ Играть"
+    }
+
+    // ------------------------------------------------------------------ скорость
+
+    private fun fmtSpeed(v: Double): String {
+        val r = (v * 100).roundToInt() / 100.0
+        return if (abs(r - r.roundToInt()) < 1e-9) r.roundToInt().toString() else r.toString()
+    }
+
+    private fun fmtSeconds(ms: Double) = String.format(Locale.US, "%.1f с", ms / 1000)
+
+    private fun updateSpeedButton() { btnSpeed.text = "⏱ ×${fmtSpeed(tuning.speed)}" }
+
+    private fun showSpeedDialog() {
+        val box = vbox()
+        val value = TextView(this).apply {
+            setTextColor(ACCENT); textSize = 22f; typeface = Typeface.DEFAULT_BOLD; gravity = Gravity.CENTER
+        }
+        val info = label("").apply { gravity = Gravity.CENTER }
+        // логарифмическая шкала ×0.25 … ×4
+        fun toProgress(v: Double) = ((ln(v / 0.25) / ln(16.0)) * 200).roundToInt().coerceIn(0, 200)
+        fun fromProgress(p: Int) = ((0.25 * Math.pow(16.0, p / 200.0)) * 100).roundToInt() / 100.0
+        fun upd() {
+            value.text = "×${fmtSpeed(tuning.speed)}"
+            info.text = "Вся мелодия: ${fmtSeconds(tuning.totalDurationMs())} (${tuning.sequence.size} нот)"
+            updateSpeedButton()
+        }
+        val seek = SeekBar(this).apply {
+            max = 200
+            progress = toProgress(tuning.speed)
+            setOnSeekBarChangeListener(object : SeekBar.OnSeekBarChangeListener {
+                override fun onProgressChanged(sb: SeekBar?, p: Int, fromUser: Boolean) {
+                    if (fromUser) { tuning.speed = fromProgress(p); upd() }
+                }
+                override fun onStartTrackingTouch(sb: SeekBar?) {}
+                override fun onStopTrackingTouch(sb: SeekBar?) { tuning.save() }
+            })
+        }
+        box.addView(label("Общая скорость проигрывания нотной панели. Скорость отдельной ноты задаётся, если нажать на неё в панели — она умножается на общую."))
+        box.addView(value)
+        box.addView(seek)
+        val presets = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL; gravity = Gravity.CENTER }
+        for (v in listOf(0.5, 0.75, 1.0, 1.5, 2.0)) presets.addView(btn("×${fmtSpeed(v)}") {
+            tuning.speed = v; seek.progress = toProgress(v); upd(); tuning.save()
+        })
+        box.addView(HorizontalScrollView(this).apply { addView(presets) })
+        box.addView(info)
+
+        box.addView(label("Пауза между нотами, мс:"))
+        val gapField = EditText(this).apply {
+            setText(tuning.gapMs.toString()); inputType = InputType.TYPE_CLASS_NUMBER; setTextColor(Color.WHITE)
+        }
+        gapField.addTextChangedListener(watcher {
+            gapField.text.toString().toIntOrNull()?.let { tuning.gapMs = it.coerceIn(0, 5000); upd() }
+        })
+        box.addView(gapField)
+        val resetNotes = btn("Сбросить скорость у всех нот (×1)") {
+            tuning.sequence.forEach { it.speed = 1.0 }
+            rebuildChips(); upd(); tuning.save()
+        }
+        box.addView(resetNotes)
+        upd()
+        MaterialAlertDialogBuilder(this)
+            .setTitle("Скорость")
+            .setView(ScrollView(this).apply { addView(box) })
+            .setPositiveButton("Готово") { _, _ -> tuning.save() }
+            .setOnDismissListener { tuning.save() }
+            .show()
+    }
+
+    // ------------------------------------------------------------------ сохранение в MP3 / WAV
+
+    private fun showExportDialog() {
+        if (tuning.sequence.isEmpty()) { toast("Нотная панель пуста — сначала сыграйте мелодию"); return }
+        val box = vbox()
+        val defName = tuning.projectName.ifBlank {
+            "мелодия_" + SimpleDateFormat("yyyyMMdd_HHmm", Locale.US).format(Date())
+        }
+        box.addView(label("Имя файла:"))
+        val nameField = EditText(this).apply { setText(defName); setTextColor(Color.WHITE); setSingleLine() }
+        box.addView(nameField)
+        val group = RadioGroup(this)
+        val rMp3 = RadioButton(this).apply { text = "MP3 (128 кбит/с, маленький файл)"; setTextColor(TEXT); id = View.generateViewId() }
+        val rWav = RadioButton(this).apply { text = "WAV (без сжатия, лучшее качество)"; setTextColor(TEXT); id = View.generateViewId() }
+        group.addView(rMp3); group.addView(rWav)
+        group.check(rMp3.id)
+        box.addView(group)
+        box.addView(label(
+            "Инструмент: ${tuning.waveform.title} · скорость ×${fmtSpeed(tuning.speed)} · " +
+                "длительность ≈ ${fmtSeconds(tuning.totalDurationMs())}\n" +
+                "Файл сохранится в папку «Музыка/FreqPiano»."
+        ).apply { setTextColor(MUTED); textSize = 12f })
+        MaterialAlertDialogBuilder(this)
+            .setTitle("Сохранить мелодию")
+            .setView(box)
+            .setPositiveButton("Сохранить") { _, _ ->
+                val name = nameField.text.toString().trim().ifBlank { defName }.replace(Regex("[\\\\/:*?\"<>|]"), "_")
+                val mp3 = group.checkedRadioButtonId == rMp3.id
+                withStorage { runExport(name, mp3) }
+            }
+            .setNegativeButton("Отмена", null)
+            .show()
+    }
+
+    private fun withStorage(action: () -> Unit) {
+        if (Build.VERSION.SDK_INT >= 29 ||
+            ContextCompat.checkSelfPermission(this, Manifest.permission.WRITE_EXTERNAL_STORAGE) == PackageManager.PERMISSION_GRANTED
+        ) {
+            action()
+        } else {
+            afterStorage = action
+            storagePermission.launch(Manifest.permission.WRITE_EXTERNAL_STORAGE)
+        }
+    }
+
+    private fun runExport(name: String, mp3: Boolean) {
+        stopSequence()
+        val notes = tuning.sequence.map { RenderNote(tuning.eventFreq(it), tuning.eventDuration(it), tuning.gapDuration()) }
+        val wave = tuning.waveform
+        val sample = if (wave == Waveform.SAMPLE) tuning.loadSample() else null
+        val sRate = tuning.sampleRate
+        val sFreq = tuning.sampleFreq
+
+        val box = vbox()
+        val status = label("Подготовка…")
+        val bar = ProgressBar(this, null, android.R.attr.progressBarStyleHorizontal).apply { max = 100 }
+        box.addView(status); box.addView(bar)
+        val progress = MaterialAlertDialogBuilder(this)
+            .setTitle("Сохранение")
+            .setView(box)
+            .setCancelable(false)
+            .show()
+
+        thread {
+            try {
+                val audio = Exporter.render(notes, wave, sample, sRate, sFreq) { f ->
+                    runOnUiThread { status.text = "Синтез звука…"; bar.progress = (f * 40).toInt() }
+                }
+                val bos = ByteArrayOutputStream()
+                if (mp3) {
+                    Exporter.writeMp3(audio, bos) { f ->
+                        runOnUiThread { status.text = "Кодирование MP3…"; bar.progress = 40 + (f * 58).toInt() }
+                    }
+                } else {
+                    Exporter.writeWav(audio, bos)
+                }
+                val fileName = name + if (mp3) ".mp3" else ".wav"
+                val mime = if (mp3) "audio/mpeg" else "audio/wav"
+                saveToMusic(fileName, mime, bos.toByteArray()) { uri, where ->
+                    runOnUiThread {
+                        progress.dismiss()
+                        showSaved(uri, mime, where, audio.size.toDouble() / Exporter.SAMPLE_RATE)
+                    }
+                }
+            } catch (e: Throwable) {
+                runOnUiThread {
+                    progress.dismiss()
+                    MaterialAlertDialogBuilder(this)
+                        .setTitle("Не удалось сохранить")
+                        .setMessage(e.message ?: e.toString())
+                        .setPositiveButton("OK", null)
+                        .show()
+                }
+            }
+        }
+    }
+
+    /** Записывает файл в общую папку «Музыка/FreqPiano». Вызывается из фонового потока. */
+    private fun saveToMusic(fileName: String, mime: String, bytes: ByteArray, done: (Uri?, String) -> Unit) {
+        val where = "Музыка/FreqPiano/$fileName"
+        if (Build.VERSION.SDK_INT >= 29) {
+            val values = ContentValues().apply {
+                put(MediaStore.Audio.Media.DISPLAY_NAME, fileName)
+                put(MediaStore.Audio.Media.MIME_TYPE, mime)
+                put(MediaStore.Audio.Media.RELATIVE_PATH, Environment.DIRECTORY_MUSIC + "/FreqPiano")
+                put(MediaStore.Audio.Media.IS_PENDING, 1)
+            }
+            val uri = contentResolver.insert(MediaStore.Audio.Media.EXTERNAL_CONTENT_URI, values)
+                ?: throw IllegalStateException("Не удалось создать файл в «Музыке»")
+            contentResolver.openOutputStream(uri)?.use { it.write(bytes) }
+                ?: throw IllegalStateException("Не удалось открыть файл для записи")
+            values.clear()
+            values.put(MediaStore.Audio.Media.IS_PENDING, 0)
+            contentResolver.update(uri, values, null, null)
+            done(uri, where)
+        } else {
+            @Suppress("DEPRECATION")
+            val dir = File(Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_MUSIC), "FreqPiano")
+            dir.mkdirs()
+            var f = File(dir, fileName)
+            var n = 1
+            while (f.exists()) { f = File(dir, fileName.substringBeforeLast('.') + "_$n." + fileName.substringAfterLast('.')); n++ }
+            f.writeBytes(bytes)
+            MediaScannerConnection.scanFile(this, arrayOf(f.absolutePath), arrayOf(mime)) { _, uri -> done(uri, "Музыка/FreqPiano/${f.name}") }
+        }
+    }
+
+    private fun showSaved(uri: Uri?, mime: String, where: String, seconds: Double) {
+        val b = MaterialAlertDialogBuilder(this)
+            .setTitle("Сохранено")
+            .setMessage("$where\nДлительность: ${String.format(Locale.US, "%.1f", seconds)} с")
+            .setPositiveButton("OK", null)
+        if (uri != null) {
+            b.setNeutralButton("Поделиться") { _, _ ->
+                val send = Intent(Intent.ACTION_SEND).apply {
+                    type = mime
+                    putExtra(Intent.EXTRA_STREAM, uri)
+                    addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+                }
+                startActivity(Intent.createChooser(send, "Поделиться мелодией"))
+            }
+            b.setNegativeButton("Открыть") { _, _ ->
+                runCatching {
+                    startActivity(Intent(Intent.ACTION_VIEW).apply {
+                        setDataAndType(uri, mime)
+                        addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+                    })
+                }.onFailure { toast("Нет приложения для воспроизведения") }
+            }
+        }
+        b.show()
+    }
+
+    // ------------------------------------------------------------------ проекты
+
+    private fun updateProjectButton() {
+        btnProject.text = if (tuning.projectName.isBlank()) "📁 Проект" else "📁 ${tuning.projectName}"
+    }
+
+    private fun showProjectsDialog() {
+        val box = vbox()
+        val holder = arrayOfNulls<AlertDialog>(1)
+        box.addView(label(
+            if (tuning.projectName.isBlank()) "Текущая работа ещё не сохранена как проект."
+            else "Открыт проект «${tuning.projectName}»."
+        ))
+        box.addView(label("Текущее состояние и так восстанавливается при следующем запуске. Проект — это именованная копия: функция, клавиши, тон с микрофона, тембр, ноты и скорость.").apply {
+            setTextColor(MUTED); textSize = 12f
+        })
+        val actions = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL; gravity = Gravity.CENTER }
+        if (tuning.projectName.isNotBlank()) actions.addView(btn("💾 Сохранить") {
+            saveCurrentProject(tuning.projectName); holder[0]?.dismiss()
+        })
+        actions.addView(btn("💾 Сохранить как…") { holder[0]?.dismiss(); askProjectName() })
+        actions.addView(btn("＋ Новый") {
+            holder[0]?.dismiss()
+            confirmDiscard("Начать новый проект?") {
+                stopSequence(); tuning.newProject(); applyStateToUi(); toast("Новый проект")
+            }
+        })
+        box.addView(HorizontalScrollView(this).apply { addView(actions) })
+
+        val list = tuning.listProjects()
+        box.addView(label(if (list.isEmpty()) "Сохранённых проектов пока нет." else "Сохранённые проекты:").apply {
+            typeface = Typeface.DEFAULT_BOLD
+        })
+        val df = SimpleDateFormat("dd.MM.yyyy HH:mm", Locale.getDefault())
+        for (pinfo in list) {
+            val row = LinearLayout(this).apply {
+                orientation = LinearLayout.HORIZONTAL
+                gravity = Gravity.CENTER_VERTICAL
+                background = rounded(if (pinfo.name == tuning.projectName) CHIP_CUSTOM else PANEL, 8)
+                setPadding(px(10), px(4), px(4), px(4))
+            }
+            val t = TextView(this).apply {
+                text = "${pinfo.name}\n${df.format(Date(pinfo.modified))} · нот: ${pinfo.notes}"
+                setTextColor(Color.WHITE); textSize = 14f
+            }
+            row.addView(t, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
+            row.addView(btn("Открыть") {
+                holder[0]?.dismiss()
+                confirmDiscard("Открыть «${pinfo.name}»?") { openProject(pinfo.name) }
+            })
+            row.addView(btn("🗑") {
+                MaterialAlertDialogBuilder(this)
+                    .setMessage("Удалить проект «${pinfo.name}»?")
+                    .setPositiveButton("Удалить") { _, _ ->
+                        tuning.deleteProject(pinfo.name); updateProjectButton()
+                        holder[0]?.dismiss(); showProjectsDialog()
+                    }
+                    .setNegativeButton("Отмена", null)
+                    .show()
+            })
+            box.addView(row, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply {
+                topMargin = px(4)
+            })
+        }
+        holder[0] = MaterialAlertDialogBuilder(this)
+            .setTitle("Проекты")
+            .setView(ScrollView(this).apply { addView(box) })
+            .setNegativeButton("Закрыть", null)
+            .show()
+    }
+
+    /** Предупреждает, что текущая несохранённая работа будет заменена. */
+    private fun confirmDiscard(question: String, action: () -> Unit) {
+        val unsaved = tuning.projectName.isBlank() && tuning.sequence.isNotEmpty()
+        if (!unsaved && tuning.projectName.isBlank()) { action(); return }
+        MaterialAlertDialogBuilder(this)
+            .setTitle(question)
+            .setMessage(
+                if (unsaved) "Текущая работа не сохранена как проект и будет заменена."
+                else "Несохранённые изменения в «${tuning.projectName}» будут потеряны."
+            )
+            .setPositiveButton("Продолжить") { _, _ -> action() }
+            .apply {
+                if (tuning.projectName.isNotBlank()) setNeutralButton("Сохранить и продолжить") { _, _ ->
+                    saveCurrentProject(tuning.projectName); action()
+                }
+            }
+            .setNegativeButton("Отмена", null)
+            .show()
+    }
+
+    private fun askProjectName() {
+        val box = vbox()
+        val field = EditText(this).apply {
+            setText(tuning.projectName.ifBlank { "Проект " + SimpleDateFormat("dd.MM HH:mm", Locale.getDefault()).format(Date()) })
+            setTextColor(Color.WHITE); setSingleLine(); selectAll()
+        }
+        box.addView(field)
+        MaterialAlertDialogBuilder(this)
+            .setTitle("Имя проекта")
+            .setView(box)
+            .setPositiveButton("Сохранить") { _, _ ->
+                val name = field.text.toString().trim()
+                if (name.isEmpty()) { toast("Введите имя"); return@setPositiveButton }
+                if (tuning.projectExists(name) && name != tuning.projectName) {
+                    MaterialAlertDialogBuilder(this)
+                        .setMessage("Проект «$name» уже есть. Заменить?")
+                        .setPositiveButton("Заменить") { _, _ -> saveCurrentProject(name) }
+                        .setNegativeButton("Отмена", null)
+                        .show()
+                } else saveCurrentProject(name)
+            }
+            .setNegativeButton("Отмена", null)
+            .show()
+    }
+
+    private fun saveCurrentProject(name: String) {
+        tuning.firstWhite = piano.firstWhite
+        tuning.visibleWhite = piano.visibleWhite
+        try {
+            tuning.saveProject(name)
+            updateProjectButton()
+            toast("Проект «$name» сохранён")
+        } catch (e: Exception) {
+            toast("Ошибка сохранения: ${e.message}")
+        }
+    }
+
+    private fun openProject(name: String) {
+        stopSequence()
+        if (tuning.loadProject(name)) {
+            applyStateToUi()
+            toast("Открыт проект «$name»")
+        } else toast("Не удалось открыть проект — файл повреждён")
     }
 
     // ------------------------------------------------------------------ helpers
@@ -868,7 +1276,6 @@ class MainActivity : AppCompatActivity(), PianoView.Listener {
     companion object {
         private const val SEQ_TAG = -100
         private const val PREVIEW_TAG = -101
-        private const val GAP_MS = 40L
 
         private val BG = Color.parseColor("#1E2230")
         private val PANEL = Color.parseColor("#2A2F42")
