@@ -105,6 +105,7 @@ class MainActivity : AppCompatActivity(), PianoView.Listener {
         tools.addView(btn("▶") { scrollKeys(7) })
         tools.addView(btn("－") { zoomKeys(2) })
         tools.addView(btn("＋") { zoomKeys(-2) })
+        tools.addView(btn("⟲ Сброс") { showResetDialog() })
         root.addView(HorizontalScrollView(this).apply {
             isHorizontalScrollBarEnabled = false
             addView(tools)
@@ -392,6 +393,58 @@ class MainActivity : AppCompatActivity(), PianoView.Listener {
                 tuning.sequence.removeAll { it.key >= keys }
                 tuning.recompute(); tuning.save(); refreshKeys()
                 toast("Функция применена")
+            }
+            .setNegativeButton("Отмена", null)
+            .show()
+    }
+
+    // ------------------------------------------------------------------ сброс
+
+    private fun showResetDialog() {
+        val items = arrayOf(
+            "Функция, f0 и число клавиш (12-TET от C3, 49 клавиш)",
+            "Тональность (сдвиг 0)",
+            "Привязка к тону с микрофона",
+            "Ручные правки клавиш (${tuning.overrides.size})",
+            "Тембр → пианино, удалить запись",
+            "Нотная панель (${tuning.sequence.size} нот)",
+            "Масштаб и прокрутка клавиатуры",
+        )
+        val checked = booleanArrayOf(true, true, true, true, true, false, true)
+        MaterialAlertDialogBuilder(this)
+            .setTitle("Вернуть в исходное состояние")
+            .setMultiChoiceItems(items, checked) { _, which, on -> checked[which] = on }
+            .setPositiveButton("Сбросить") { _, _ ->
+                stopSequence()
+                if (checked[0]) {
+                    tuning.expression = PRESETS[0].expr
+                    tuning.f0 = Tuning.DEFAULT_F0
+                    tuning.keyCount = Tuning.DEFAULT_KEYS
+                    tuning.overrides.keys.removeAll { it >= tuning.keyCount }
+                    tuning.sequence.removeAll { it.key >= tuning.keyCount }
+                }
+                if (checked[1]) tuning.transpose = 0.0
+                if (checked[2] || tuning.anchorKey >= tuning.keyCount) { tuning.anchorKey = -1; tuning.anchorFreq = 0.0 }
+                if (checked[3]) tuning.overrides.clear()
+                if (checked[4]) {
+                    tuning.deleteSample()
+                    engine.setSample(null, 44100, 440.0)
+                    tuning.waveform = Waveform.PIANO
+                    engine.waveform = Waveform.PIANO
+                    updateWaveButton()
+                }
+                if (checked[5]) tuning.sequence.clear()
+                tuning.recompute()
+                refreshKeys()
+                if (checked[6]) {
+                    piano.visibleWhite = Tuning.DEFAULT_VISIBLE
+                    piano.firstWhite = Tuning.DEFAULT_FIRST_WHITE
+                }
+                tuning.firstWhite = piano.firstWhite
+                tuning.visibleWhite = piano.visibleWhite
+                tuning.save()
+                updateToneButton()
+                toast("Сброшено")
             }
             .setNegativeButton("Отмена", null)
             .show()

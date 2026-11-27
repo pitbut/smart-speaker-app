@@ -84,16 +84,16 @@ class Tuning(private val ctx: Context) {
     private val prefs = ctx.getSharedPreferences("tuning", Context.MODE_PRIVATE)
 
     var expression: String = prefs.getString("expr", PRESETS[0].expr)!!
-    var f0: Double = prefs.getFloat("f0", 130.8128f).toDouble()          // C3
-    var keyCount: Int = prefs.getInt("keys", 49)
+    var f0: Double = prefs.getFloat("f0", DEFAULT_F0.toFloat()).toDouble()  // C3
+    var keyCount: Int = prefs.getInt("keys", DEFAULT_KEYS)
     var transpose: Double = prefs.getFloat("transpose", 0f).toDouble()   // полутона (можно дробные)
     var anchorKey: Int = prefs.getInt("anchorKey", -1)
     var anchorFreq: Double = prefs.getFloat("anchorFreq", 0f).toDouble()
     val overrides: MutableMap<Int, Double> = parseOverrides(prefs.getString("overrides", "") ?: "")
 
     var waveform: Waveform = runCatching { Waveform.valueOf(prefs.getString("wave", "PIANO")!!) }.getOrDefault(Waveform.PIANO)
-    var firstWhite: Int = prefs.getInt("firstWhite", 7)
-    var visibleWhite: Int = prefs.getInt("visibleWhite", 15)
+    var firstWhite: Int = prefs.getInt("firstWhite", DEFAULT_FIRST_WHITE)
+    var visibleWhite: Int = prefs.getInt("visibleWhite", DEFAULT_VISIBLE)
 
     val sequence: MutableList<NoteEvent> = parseSequence(prefs.getString("seq", "") ?: "")
 
@@ -181,6 +181,12 @@ class Tuning(private val ctx: Context) {
         prefs.edit().putInt("sampleRate", rate).putFloat("sampleFreq", freq.toFloat()).apply()
     }
 
+    fun deleteSample() {
+        sampleFile.delete()
+        sampleFreq = 0.0
+        prefs.edit().putFloat("sampleFreq", 0f).apply()
+    }
+
     fun loadSample(): FloatArray? {
         val f = sampleFile
         if (!f.exists() || sampleFreq <= 0) return null
@@ -195,6 +201,11 @@ class Tuning(private val ctx: Context) {
     }
 
     companion object {
+        const val DEFAULT_F0 = 130.8128   // C3
+        const val DEFAULT_KEYS = 49
+        const val DEFAULT_FIRST_WHITE = 7
+        const val DEFAULT_VISIBLE = 15
+
         private fun parseOverrides(s: String): MutableMap<Int, Double> {
             val m = HashMap<Int, Double>()
             s.split(';').forEach { part ->
