@@ -132,6 +132,7 @@ class MainActivity : AppCompatActivity(), PianoView.Listener {
         tools.addView(btn("－") { zoomKeys(2) })
         tools.addView(btn("＋") { zoomKeys(-2) })
         tools.addView(btn("⟲ Сброс") { showResetDialog() })
+        tools.addView(btn("ⓘ") { showAboutDialog() })
         root.addView(HorizontalScrollView(this).apply {
             isHorizontalScrollBarEnabled = false
             addView(tools)
@@ -1222,6 +1223,41 @@ class MainActivity : AppCompatActivity(), PianoView.Listener {
         } else toast("Не удалось открыть проект — файл повреждён")
     }
 
+    // ------------------------------------------------------------------ о приложении
+
+    private fun showAboutDialog() {
+        val version = runCatching { packageManager.getPackageInfo(packageName, 0).versionName }.getOrNull() ?: ""
+        val box = vbox()
+        box.addView(label("Версия $version"))
+        box.addView(label(
+            "Пианино, у которого частоту каждой клавиши можно задать формулой, вручную " +
+                "или по тону, записанному с микрофона. Нотная панель, скорость, сохранение в MP3, проекты."
+        ))
+        box.addView(label(
+            "Микрофон используется только для определения высоты записанного тона. " +
+                "Запись хранится на телефоне и никуда не отправляется. Приложение не собирает данные и не требует интернета."
+        ).apply { setTextColor(MUTED); textSize = 12f })
+        box.addView(btn("Политика конфиденциальности") { openUrl(PRIVACY_URL) })
+        box.addView(label("Связь с разработчиком: $CONTACT_EMAIL"))
+        box.addView(btn("✉ Написать разработчику") {
+            runCatching {
+                startActivity(Intent(Intent.ACTION_SENDTO, Uri.parse("mailto:$CONTACT_EMAIL")).apply {
+                    putExtra(Intent.EXTRA_SUBJECT, "Частотное пианино $version")
+                })
+            }.onFailure { toast(CONTACT_EMAIL) }
+        })
+        MaterialAlertDialogBuilder(this)
+            .setTitle(getString(R.string.app_name))
+            .setView(ScrollView(this).apply { addView(box) })
+            .setPositiveButton("OK", null)
+            .show()
+    }
+
+    private fun openUrl(url: String) {
+        runCatching { startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(url))) }
+            .onFailure { toast(url) }
+    }
+
     // ------------------------------------------------------------------ helpers
 
     private fun px(v: Int) = (v * dp).roundToInt()
@@ -1248,6 +1284,9 @@ class MainActivity : AppCompatActivity(), PianoView.Listener {
     private fun vbox() = LinearLayout(this).apply {
         orientation = LinearLayout.VERTICAL
         setPadding(px(20), px(8), px(20), px(4))
+        // фокус на самом контейнере: поля ввода не прокручивают диалог и не открывают клавиатуру сами
+        isFocusableInTouchMode = true
+        descendantFocusability = ViewGroup.FOCUS_BEFORE_DESCENDANTS
     }
 
     private fun label(t: String) = TextView(this).apply {
@@ -1274,6 +1313,9 @@ class MainActivity : AppCompatActivity(), PianoView.Listener {
     private fun toast(t: String) = Toast.makeText(this, t, Toast.LENGTH_SHORT).show()
 
     companion object {
+        const val PRIVACY_URL = "https://www.robutpit.com/projects/freq-piano/privacy.html"
+        const val CONTACT_EMAIL = "gtnz1071980@yandex.com"
+
         private const val SEQ_TAG = -100
         private const val PREVIEW_TAG = -101
 

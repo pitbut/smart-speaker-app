@@ -3,6 +3,14 @@ plugins {
     id 'org.jetbrains.kotlin.android'
 }
 
+// Ключ подписи для релиза НЕ хранится в репозитории.
+// Укажите путь к файлу с параметрами: -PkeystoreProps=/путь/keystore.properties
+// (или положите keystore.properties рядом с settings.gradle — он в .gitignore).
+// Формат файла: storeFile=..., storePassword=..., keyAlias=..., keyPassword=...
+def keystorePropsFile = file(project.findProperty('keystoreProps') ?: "${rootDir}/keystore.properties")
+def keystoreProps = new Properties()
+if (keystorePropsFile.exists()) keystorePropsFile.withInputStream { keystoreProps.load(it) }
+
 android {
     namespace 'com.pit.freqpiano'
     compileSdk 35
@@ -12,12 +20,24 @@ android {
         minSdk 26
         targetSdk 35
         versionCode 1
-        versionName "1.0"
+        versionName "1.0.0"
+    }
+
+    signingConfigs {
+        if (keystoreProps['storeFile']) {
+            release {
+                storeFile file(keystoreProps['storeFile'])
+                storePassword keystoreProps['storePassword']
+                keyAlias keystoreProps['keyAlias']
+                keyPassword keystoreProps['keyPassword']
+            }
+        }
     }
 
     buildTypes {
         release {
             minifyEnabled false
+            if (keystoreProps['storeFile']) signingConfig signingConfigs.release
         }
     }
 
@@ -28,6 +48,20 @@ android {
 
     kotlinOptions {
         jvmTarget = '17'
+    }
+
+    testOptions {
+        unitTests {
+            includeAndroidResources = true
+            all {
+                // скриншоты для магазина: gradle testDebugUnitTest -Pscreenshots=путь
+                systemProperty 'screenshots.dir', project.findProperty('screenshots') ?: ''
+                // зеркало Maven Central для Robolectric (если основной недоступен)
+                if (project.hasProperty('robolectricRepo')) {
+                    systemProperty 'robolectric.dependency.repo.url', project.property('robolectricRepo')
+                }
+            }
+        }
     }
 }
 
@@ -40,4 +74,6 @@ dependencies {
     implementation 'de.sciss:jump3r:1.0.5'
 
     testImplementation 'junit:junit:4.13.2'
+    testImplementation 'org.robolectric:robolectric:4.14.1'
+    testImplementation 'androidx.test:core:1.6.1'
 }
