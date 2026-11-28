@@ -27,7 +27,7 @@ import java.io.File
  */
 @RunWith(RobolectricTestRunner::class)
 @GraphicsMode(GraphicsMode.Mode.NATIVE)
-@Config(sdk = [34], qualifiers = "w800dp-h360dp-land-xxhdpi")
+@Config(sdk = [34], qualifiers = "w640dp-h360dp-land-xxhdpi")
 class ScreenshotTest {
     private val outDir = System.getProperty("screenshots.dir").orEmpty()
 

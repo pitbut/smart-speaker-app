@@ -7,7 +7,7 @@
 |---|---|
 | APK (подписан релизным ключом) | собрать: `gradle assembleRelease -PkeystoreProps=/путь/keystore.properties` → `app/build/outputs/apk/release/app-release.apk` |
 | Иконка 512×512 | `store/icon-512.png` |
-| Скриншоты (горизонтальные, 2400×1080) | `store/screenshots/1_keyboard.png` … `6_export.png` |
+| Скриншоты (16:9, 1920×1080, JPG) | `store/screenshots/1_keyboard.jpg` … `6_export.jpg` |
 
 Скриншоты сделаны с настоящего интерфейса приложения (Robolectric, тест `ScreenshotTest`).
 Пересоздать: `gradle testDebugUnitTest --tests '*ScreenshotTest*' -Pscreenshots=/папка`.
